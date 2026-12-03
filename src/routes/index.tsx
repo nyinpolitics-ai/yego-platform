@@ -17,17 +17,68 @@ import {
   ShieldCheck,
   Smartphone,
   UserPlus,
+  Video,
 } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { PublicShell } from '@/components/yego/site-shell'
+import { type ContentTeaser } from '@/lib/content'
 import { nf } from '@/lib/format'
 import { STATES, TOTALS, ZONES } from '@/lib/nigeria'
 import { PARTNERS } from '@/lib/partners'
+import { listPublicContentFn } from '@/server/functions'
 
 export const Route = createFileRoute('/')({
+  loader: loadHomeNews,
   component: Home,
 })
+
+/**
+ * Homepage news capacity. The newest published items fill the section; as
+ * newer items are published, the oldest displayed ones drop off. Nothing is
+ * deleted — the full history stays on /news.
+ */
+const HOME_NEWS_LIMIT = 3
+
+/** Latest published public CMS news for the homepage section (newest first). */
+async function loadHomeNews(): Promise<ContentTeaser[]> {
+  try {
+    const { rows } = await listPublicContentFn({ data: {} })
+    return rows.slice(0, HOME_NEWS_LIMIT)
+  } catch {
+    // An unreachable database must never break the public homepage.
+    return []
+  }
+}
+
+/**
+ * Compact homepage news card: headline plus featured photo or video marker
+ * only — the full story lives on the article page (/news/$slug).
+ */
+function HomeNewsCard({ item }: { item: ContentTeaser }) {
+  return (
+    <Link
+      to="/news/$slug"
+      params={{ slug: item.slug }}
+      className="group flex flex-col overflow-hidden rounded-lg border bg-card transition-colors hover:bg-muted/40"
+    >
+      {item.featuredImage ? (
+        <img
+          src={item.featuredImage}
+          alt=""
+          className="h-40 w-full border-b object-cover"
+          loading="lazy"
+          decoding="async"
+        />
+      ) : item.videoUrl ? (
+        <div className="grid h-40 w-full place-items-center border-b bg-muted text-muted-foreground">
+          <Video className="size-8" aria-hidden />
+        </div>
+      ) : null}
+      <h3 className="flex-1 p-5 text-base font-black leading-snug">{item.title}</h3>
+    </Link>
+  )
+}
 
 const img = (file: string) => `/img/${file}`
 
@@ -74,6 +125,7 @@ const ENGAGEMENTS = [
 ]
 
 function Home() {
+  const homeNews = Route.useLoaderData()
   return (
     <PublicShell>
       {/* Hero */}
@@ -374,14 +426,14 @@ function Home() {
         </div>
       </section>
 
-      {/* News: headlines live on /news only */}
+      {/* News: latest CMS publications; headlines live on /news only */}
       <section id="news" className="scroll-mt-20 border-t bg-card py-12 md:py-16">
         <div className="mx-auto flex max-w-content flex-wrap items-center justify-between gap-4 px-4 sm:px-6">
           <div className="max-w-xl">
             <p className="official-eyebrow">News &amp; updates</p>
             <h2 className="mt-2 text-3xl font-black">Engagements, partnerships and press coverage</h2>
             <p className="mt-3 text-sm text-muted-foreground">
-              Statements, media reports and partnership announcements. Every item is linked to its original source.
+              The latest publications from the YEGO secretariat. The full archive stays on the news page.
             </p>
           </div>
           <Button asChild>
@@ -390,6 +442,13 @@ function Home() {
             </Link>
           </Button>
         </div>
+        {homeNews.length > 0 && (
+          <div className="mx-auto mt-8 grid max-w-content gap-4 px-4 sm:px-6 md:grid-cols-3">
+            {homeNews.map((item) => (
+              <HomeNewsCard key={item.id} item={item} />
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Partners */}
