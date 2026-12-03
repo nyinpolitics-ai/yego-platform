@@ -1,6 +1,8 @@
 // Strategic partners as listed in the YEGO partnership brief (October 2026).
 // Partner marks are reproduced from that brief. Names, descriptions and marks
 // should be confirmed with each organisation before public launch.
+// A partner with an empty name/summary/category renders as a logo-only card —
+// used when an organisation supplies its mark without a public name.
 export type PartnerCategory =
   | 'Security & public safety'
   | 'Peace & civic service'
@@ -10,7 +12,8 @@ export type PartnerCategory =
 export interface Partner {
   id: string
   name: string
-  category: PartnerCategory
+  /** Empty string = logo-only partner (mark supplied without a public name). */
+  category: PartnerCategory | ''
   summary: string
   logo: string
   website?: string
@@ -88,18 +91,18 @@ export const PARTNERS: Partner[] = [
     logo: '/img/partners/igbo-national-council.png',
   },
   {
-    id: 'arewa-youth-council',
-    name: 'Arewa Youth Council',
-    category: 'Youth network',
-    summary: 'Northern youth council promoting unity, education and civic participation: we set the pace.',
-    logo: '/img/partners/arewa-youth-council.png',
+    id: 'isped',
+    name: 'Initiatives for Sustainable Peace and Entrepreneurship Development (ISPED)',
+    category: 'Peace & civic service',
+    summary: 'Advancing sustainable peace and entrepreneurship development for young people.',
+    logo: '/img/partners/isped.png',
   },
   {
-    id: 'female-youths',
-    name: 'Female Youths',
-    category: 'Youth network',
-    summary: 'Movement mobilising young Nigerian women for leadership, mentorship and electoral participation.',
-    logo: '/img/partners/female-youths.png',
+    id: 'partner-mark',
+    name: '',
+    category: '',
+    summary: '',
+    logo: '/img/partners/partner-mark.png',
   },
   {
     id: 'bisigi-africa',
