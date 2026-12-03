@@ -416,12 +416,12 @@ function Home() {
                 <div className="grid h-16 w-full place-items-center">
                   <img
                     src={partner.logo}
-                    alt={`${partner.name} logo`}
+                    alt={partner.name ? `${partner.name} logo` : 'Partner logo'}
                     className="max-h-14 max-w-full object-contain"
                     loading="lazy"
                   />
                 </div>
-                <p className="mt-2 text-[11px] font-bold leading-tight">{partner.name}</p>
+                {partner.name && <p className="mt-2 text-[11px] font-bold leading-tight">{partner.name}</p>}
               </div>
             ))}
           </div>

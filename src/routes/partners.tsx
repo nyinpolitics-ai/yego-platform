@@ -16,14 +16,16 @@ function PartnerCard({ partner }: { partner: Partner }) {
       <div className="grid h-24 place-items-center rounded-md bg-white p-2">
         <img
           src={partner.logo}
-          alt={`${partner.name} logo`}
+          alt={partner.name ? `${partner.name} logo` : 'Partner logo'}
           className="max-h-20 max-w-full object-contain"
           loading="lazy"
         />
       </div>
-      <h3 className="mt-4 font-bold leading-snug">{partner.name}</h3>
-      <p className="mt-1 text-xs font-semibold uppercase tracking-wider text-primary">{partner.category}</p>
-      <p className="mt-2 text-sm text-muted-foreground">{partner.summary}</p>
+      {partner.name && <h3 className="mt-4 font-bold leading-snug">{partner.name}</h3>}
+      {partner.category && (
+        <p className="mt-1 text-xs font-semibold uppercase tracking-wider text-primary">{partner.category}</p>
+      )}
+      {partner.summary && <p className="mt-2 text-sm text-muted-foreground">{partner.summary}</p>}
       {partner.website && (
         <a
           className="mt-3 text-sm font-semibold text-primary underline underline-offset-2 hover:opacity-80"
