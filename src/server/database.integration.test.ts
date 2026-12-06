@@ -14,6 +14,7 @@ import {
   createCommandUser,
   createEvidenceUpload,
   discardEvidenceUpload,
+  exportApplicantsCsv,
   exportTrainingRosterCsv,
   getCoverage,
   getDashboardStats,
@@ -1332,5 +1333,47 @@ describe('whatsapp channel confirmation', () => {
     // The admin dashboard sees the confirmed flag.
     const list = await listApplications(national, { page: 1, pageSize: 100, q: application.id })
     expect(list.rows[0]?.confirmedWhatsApp).toBe(true)
+  })
+})
+
+
+describe('applicant CSV export', () => {
+  it('exports the full roster for a Super Administrator, newest first, without sensitive fields', async () => {
+    const older = await makeApplication({ pollingUnit: 'PU 042, Annex "B"' })
+    const newer = await makeApplication()
+    const result = await exportApplicantsCsv(superadmin)
+
+    expect(result.count).toBeGreaterThan(0)
+    expect(result.filename).toMatch(/^yego-applicants-\d{4}-\d{2}-\d{2}\.csv$/)
+    const lines = result.csv.split('\r\n')
+    // Exact header: proves the column set and that NIN/photo/background are absent.
+    // (csvCell always quotes, matching the existing training-roster CSV export.)
+    expect(lines[0]).toBe(
+      '"Application ID","YEGO ID","Full name","Gender","Date of birth","Email","Phone","WhatsApp","State of origin","State of residence","LGA","Ward","Polling unit","Status","Training progress (%)","Submitted (UTC)","Last updated (UTC)"',
+    )
+
+    // Newest applications come first.
+    expect(result.csv.indexOf(newer.email)).toBeGreaterThan(-1)
+    expect(result.csv.indexOf(older.email)).toBeGreaterThan(result.csv.indexOf(newer.email))
+
+    // RFC 4180 escaping: the comma+quote polling unit survives a round trip.
+    expect(result.csv).toContain('"PU 042, Annex ""B"""')
+
+    // Sensitive values are never exported.
+    expect(result.csv).not.toContain(older.nin)
+    expect(result.csv).not.toContain(PHOTO.slice(0, 40))
+  })
+
+  it('limits a State Coordinator to applicants in their own state', async () => {
+    const kano = await makeApplication()
+    const lagos = await makeApplication({ stateOfResidence: 'Lagos', lga: 'Ikeja' })
+    const result = await exportApplicantsCsv(lagosCoordinator)
+    expect(result.csv).toContain(lagos.email)
+    expect(result.csv).not.toContain(kano.email)
+  })
+
+  it('denies roles without screen:applicants and unauthenticated callers', async () => {
+    await expect(exportApplicantsCsv(trainingOfficer)).rejects.toThrow(/permission/)
+    await expect(exportApplicantsCsv(null)).rejects.toThrow(/permission/)
   })
 })

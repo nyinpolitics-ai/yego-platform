@@ -27,6 +27,7 @@ import {
   createCommandUser,
   createEvidenceUpload,
   discardEvidenceUpload,
+  exportApplicantsCsv,
   exportTrainingRosterCsv,
   getCoverage,
   getDashboardStats,
@@ -78,6 +79,11 @@ export const runSetupFn = createServerFn({ method: 'POST' })
 
 export const getBootstrapFn = createServerFn({ method: 'GET' }).handler(async () => {
   return bootstrap(await currentUser())
+})
+
+/** Full applicant roster CSV for command users with screen:applicants. */
+export const exportApplicantsCsvFn = createServerFn({ method: 'GET' }).handler(async () => {
+  return exportApplicantsCsv(await currentUser())
 })
 
 export const loginCommandFn = createServerFn({ method: 'POST' })

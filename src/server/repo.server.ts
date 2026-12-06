@@ -316,6 +316,62 @@ export async function getDashboardStats(
   }
 }
 
+/**
+ * Full CSV export of the applicant roster visible to this admin. Same scoping
+ * as the Command Centre bootstrap (state/LGA by role), but without the
+ * on-screen 500-row cap so large rosters export completely. Sensitive fields
+ * (NIN ciphertext/last4, photo, background, experience) are never exported.
+ */
+export async function exportApplicantsCsv(
+  user: AuthUser | null,
+): Promise<{ filename: string; count: number; csv: string }> {
+  if (!user || user.kind !== 'command' || !can(user.role, 'screen:applicants')) {
+    throw new AppError('You do not have permission to export applicant data.', 403)
+  }
+  const scope = scopeParams(user, 'state_of_residence', 'lga')
+  const whereSql = scope.sql !== 'true' ? `where ${scope.sql}` : ''
+  const rows = (
+    await query<Record<string, unknown>>(
+      `select public_id, yego_id, full_name, gender,
+              to_char(date_of_birth, 'YYYY-MM-DD') as date_of_birth,
+              email, phone, whatsapp, state_of_origin, state_of_residence, lga, ward,
+              polling_unit, status, training_progress,
+              to_char(submitted_at at time zone 'utc', 'YYYY-MM-DD HH24:MI') || ' UTC' as submitted_at,
+              to_char(updated_at at time zone 'utc', 'YYYY-MM-DD HH24:MI') || ' UTC' as updated_at
+       from applications ${whereSql}
+       order by submitted_at desc`,
+      scope.params,
+    )
+  ).rows
+
+  const columns: { key: string; header: string }[] = [
+    { key: 'public_id', header: 'Application ID' },
+    { key: 'yego_id', header: 'YEGO ID' },
+    { key: 'full_name', header: 'Full name' },
+    { key: 'gender', header: 'Gender' },
+    { key: 'date_of_birth', header: 'Date of birth' },
+    { key: 'email', header: 'Email' },
+    { key: 'phone', header: 'Phone' },
+    { key: 'whatsapp', header: 'WhatsApp' },
+    { key: 'state_of_origin', header: 'State of origin' },
+    { key: 'state_of_residence', header: 'State of residence' },
+    { key: 'lga', header: 'LGA' },
+    { key: 'ward', header: 'Ward' },
+    { key: 'polling_unit', header: 'Polling unit' },
+    { key: 'status', header: 'Status' },
+    { key: 'training_progress', header: 'Training progress (%)' },
+    { key: 'submitted_at', header: 'Submitted (UTC)' },
+    { key: 'updated_at', header: 'Last updated (UTC)' },
+  ]
+  const header = columns.map((c) => csvCell(c.header)).join(',')
+  const body = rows.map((row) => columns.map((c) => csvCell(row[c.key])).join(','))
+  return {
+    filename: `yego-applicants-${new Date().toISOString().slice(0, 10)}.csv`,
+    count: rows.length,
+    csv: [header, ...body].join('\r\n'),
+  }
+}
+
 export async function bootstrap(user: AuthUser | null): Promise<BootstrapData> {
   if (!user) return EMPTY
 

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ArrowRight, Ban, ChevronLeft, ChevronRight, Loader2, Lock, MapPin, MessageCircle, Search } from 'lucide-react'
+import { ArrowRight, Ban, ChevronLeft, ChevronRight, Download, Loader2, Lock, MapPin, MessageCircle, Search } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
@@ -36,6 +36,7 @@ import {
 import { APPLICATION_STAGES, type Application } from '@/lib/fixtures'
 import { fmtDate } from '@/lib/format'
 import { can } from '@/lib/permissions'
+import { exportApplicantsCsvFn } from '@/server/functions'
 import { GeoFilters, StatCard, useActor } from './shared'
 
 const STATUS_OPTIONS = [...APPLICATION_STAGES, 'Not Approved'] as const
@@ -49,6 +50,7 @@ export function ApplicantsView({ lockedState }: { lockedState?: string }) {
   // refreshes the bootstrap snapshot, which tells this view to reload the page
   // it is showing so status changes appear immediately.
   const { applications, stats: bootstrapStats } = useDB()
+  const actor = useActor()
   const [state, setState] = useState('')
   const [lga, setLga] = useState('')
   const [status, setStatus] = useState('')
@@ -61,6 +63,7 @@ export function ApplicantsView({ lockedState }: { lockedState?: string }) {
   const [stats, setStats] = useState<DashboardStats | null>(null)
   const [open, setOpen] = useState<string | null>(null)
   const [openRow, setOpenRow] = useState<Application | null>(null)
+  const [exporting, setExporting] = useState(false)
   const s = lockedState ?? state
 
   // Server-side search needs a small debounce so typing does not spam the API.
@@ -80,6 +83,26 @@ export function ApplicantsView({ lockedState }: { lockedState?: string }) {
     }),
     [page, pageSize, debouncedQ, s, lga, status],
   )
+  /** Downloads the full roster in scope as CSV (server-side scoped by role). */
+  async function exportCsv() {
+    setExporting(true)
+    try {
+      const { filename, csv, count } = await exportApplicantsCsvFn()
+      // BOM so Excel recognises the UTF-8 encoded names.
+      const url = URL.createObjectURL(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }))
+      const link = document.createElement('a')
+      link.href = url
+      link.download = filename
+      link.click()
+      URL.revokeObjectURL(url)
+      toast.success(`Exported ${count} applicant record${count === 1 ? '' : 's'} to ${filename}`)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not export applicants.')
+    } finally {
+      setExporting(false)
+    }
+  }
+
   const listKey = JSON.stringify(listParams)
   const loading = loadedKey !== listKey
 
@@ -149,6 +172,12 @@ export function ApplicantsView({ lockedState }: { lockedState?: string }) {
           <Search className="absolute bottom-2.5 left-2.5 size-4 text-muted-foreground" />
           <Input className="mt-1 h-9 pl-8" placeholder="Name, ID, YEGO ID, phone" value={q} onChange={(e) => setQ(e.target.value)} />
         </label>
+        {can(actor.role, 'screen:applicants') && (
+          <Button type="button" variant="outline" className="h-9" disabled={exporting} onClick={() => void exportCsv()}>
+            <Download className="size-4" />
+            {exporting ? 'Preparing…' : 'Export CSV'}
+          </Button>
+        )}
       </GeoFilters>
 
       <div className="overflow-hidden rounded-lg border bg-card">
