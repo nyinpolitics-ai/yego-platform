@@ -6,7 +6,7 @@ import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { mapAuthUser, loginCommand, loginGuard } from '@/server/auth.server'
-import { hashPassword } from '@/server/security.server'
+import { decryptNin, encryptNin, hashPassword } from '@/server/security.server'
 import { query } from '@/server/db.server'
 import {
   assignPollingUnit,
@@ -14,6 +14,8 @@ import {
   createCommandUser,
   createEvidenceUpload,
   discardEvidenceUpload,
+  exportApplicantsCsv,
+  exportScreeningCsv,
   exportTrainingRosterCsv,
   getCoverage,
   getDashboardStats,
@@ -26,6 +28,7 @@ import {
   reportIncidentByCommand,
   resendVerificationEmail,
   resolveWarning,
+  revealApplicantNin,
   setWarningLevel,
   setUserActive,
   setUserRole,
@@ -1332,5 +1335,208 @@ describe('whatsapp channel confirmation', () => {
     // The admin dashboard sees the confirmed flag.
     const list = await listApplications(national, { page: 1, pageSize: 100, q: application.id })
     expect(list.rows[0]?.confirmedWhatsApp).toBe(true)
+  })
+})
+
+
+describe('applicant CSV export', () => {
+  it('exports the full roster for a Super Administrator, newest first, without sensitive fields', async () => {
+    const older = await makeApplication({ pollingUnit: 'PU 042, Annex "B"' })
+    const newer = await makeApplication()
+    const result = await exportApplicantsCsv(superadmin)
+
+    expect(result.count).toBeGreaterThan(0)
+    expect(result.filename).toMatch(/^yego-applicants-\d{4}-\d{2}-\d{2}\.csv$/)
+    const lines = result.csv.split('\r\n')
+    // Exact header: proves the column set and that NIN/photo/background are absent.
+    // (csvCell always quotes, matching the existing training-roster CSV export.)
+    expect(lines[0]).toBe(
+      '"Application ID","YEGO ID","Full name","Gender","Date of birth","Email","Phone","WhatsApp","State of origin","State of residence","LGA","Ward","Polling unit","Status","Training progress (%)","Submitted (UTC)","Last updated (UTC)"',
+    )
+
+    // Newest applications come first.
+    expect(result.csv.indexOf(newer.email)).toBeGreaterThan(-1)
+    expect(result.csv.indexOf(older.email)).toBeGreaterThan(result.csv.indexOf(newer.email))
+
+    // RFC 4180 escaping: the comma+quote polling unit survives a round trip.
+    expect(result.csv).toContain('"PU 042, Annex ""B"""')
+
+    // Sensitive values are never exported.
+    expect(result.csv).not.toContain(older.nin)
+    expect(result.csv).not.toContain(PHOTO.slice(0, 40))
+  })
+
+  it('limits a State Coordinator to applicants in their own state', async () => {
+    const kano = await makeApplication()
+    const lagos = await makeApplication({ stateOfResidence: 'Lagos', lga: 'Ikeja' })
+    const result = await exportApplicantsCsv(lagosCoordinator)
+    expect(result.csv).toContain(lagos.email)
+    expect(result.csv).not.toContain(kano.email)
+  })
+
+  it('denies roles without screen:applicants and unauthenticated callers', async () => {
+    await expect(exportApplicantsCsv(trainingOfficer)).rejects.toThrow(/permission/)
+    await expect(exportApplicantsCsv(null)).rejects.toThrow(/permission/)
+  })
+})
+
+describe('NIN encryption and decryption integrity', () => {
+  it('round-trips encryptNin -> decryptNin and fails closed on tampered payloads or a wrong key', () => {
+    const nin = '12345678901'
+    const payload = encryptNin(nin)
+    expect(decryptNin(payload)).toBe(nin)
+
+    const [prefix, iv, tag, data] = payload.split(':')
+    expect(() => decryptNin(`${prefix}:${iv}:${tag}:${data.slice(0, -2)}`)).toThrow()
+
+    // A wrong NIN_ENCRYPTION_KEY fails closed (auth-tag mismatch) — it must
+    // never return garbage silently. Restore the dev fallback afterwards.
+    const originalKey = process.env.NIN_ENCRYPTION_KEY
+    process.env.NIN_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64')
+    try {
+      expect(() => decryptNin(payload)).toThrow()
+    } finally {
+      if (originalKey === undefined) delete process.env.NIN_ENCRYPTION_KEY
+      else process.env.NIN_ENCRYPTION_KEY = originalKey
+    }
+  })
+
+  it('decrypts a sample of stored ciphertexts, reporting counts and never values', async () => {
+    const apps = [await makeApplication(), await makeApplication(), await makeApplication()]
+    let ok = 0
+    let failed = 0
+    for (const app of apps) {
+      const row = (
+        await query<{ nin_ciphertext: string | null; nin_last4: string | null }>(
+          'select nin_ciphertext, nin_last4 from applications where public_id = $1',
+          [app.id],
+        )
+      ).rows[0]
+      try {
+        const nin = decryptNin(row.nin_ciphertext as string)
+        if (/^\d{11}$/.test(nin) && (!row.nin_last4 || nin.slice(-4) === row.nin_last4)) ok += 1
+        else failed += 1
+      } catch {
+        failed += 1
+      }
+    }
+    expect(ok).toBe(apps.length)
+    expect(failed).toBe(0)
+  })
+})
+
+describe('applicant screening report export', () => {
+  it('exports every applicant in scope with the 21-column header and never a full NIN', async () => {
+    const kano = await makeApplication()
+    await makeApplication({ stateOfResidence: 'Lagos', lga: 'Ikeja' })
+    const result = await exportScreeningCsv(superadmin)
+
+    const lines = result.csv.split('\r\n')
+    expect(lines[0]).toBe(
+      '"Application ID","YEGO ID","Full name","Gender","Date of birth","NIN (last 4)","Phone","WhatsApp","Email","State of origin","State of residence","LGA","Ward","Preferred polling unit","Assigned polling unit","Background","Experience","Application status","Registration date (UTC)","Email verification","WhatsApp confirmation"',
+    )
+
+    // Unpaginated: one row per application in the entire database.
+    const total = (await query<{ n: number }>('select count(*)::int as n from applications')).rows[0].n
+    expect(result.count).toBe(total)
+    expect(lines.length).toBe(total + 1)
+
+    // The ciphertext format and the full plaintext NIN are never exported.
+    expect(result.csv).not.toContain('v1:')
+    expect(result.csv).not.toContain(kano.nin)
+
+    // Verification and confirmation flags render as words on the data row.
+    const row = lines.find((line) => line.includes(kano.id))
+    expect(row).toBeTruthy()
+    expect(row).toContain(kano.email)
+    expect(row).toContain('"Pending"')
+    expect(row).toContain('"Not confirmed"')
+  })
+
+  it("limits the screening report to the coordinator's own state", async () => {
+    const lagosApp = await makeApplication({ stateOfResidence: 'Lagos', lga: 'Ikeja' })
+    const kanoApp = await makeApplication()
+    const result = await exportScreeningCsv(lagosCoordinator)
+    expect(result.csv).toContain(lagosApp.email)
+    expect(result.csv).not.toContain(kanoApp.email)
+  })
+
+  it('denies roles without screen:applicants and unauthenticated callers', async () => {
+    await expect(exportScreeningCsv(trainingOfficer)).rejects.toThrow(/permission/)
+    await expect(exportScreeningCsv(null)).rejects.toThrow(/permission/)
+  })
+})
+
+describe('restricted full NIN reveal', () => {
+  it('returns the decrypted NIN to a Verification Officer and audits the access without storing the value', async () => {
+    const app = await makeApplication()
+    const stored = (
+      await query<{ nin_ciphertext: string }>(
+        'select nin_ciphertext from applications where public_id = $1',
+        [app.id],
+      )
+    ).rows[0]
+    const expected = decryptNin(stored.nin_ciphertext)
+
+    const { nin } = await revealApplicantNin(verification, app.id)
+    expect(nin).toBe(expected)
+    expect(nin).toMatch(/^\d{11}$/)
+
+    const audits = (
+      await query<{ detail: string; actor_label: string }>(
+        "select detail::text as detail, actor_label from audit_log where action = 'nin.reveal' and entity_id = $1 and outcome = 'success'",
+        [app.id],
+      )
+    ).rows
+    expect(audits.length).toBe(1)
+    expect(audits[0].detail).not.toContain(nin)
+    expect(audits[0].actor_label).toContain('Verification Officer')
+  })
+
+  it('denies and audits reveal attempts by roles without verify:nin', async () => {
+    const app = await makeApplication()
+    await expect(revealApplicantNin(lagosCoordinator, app.id)).rejects.toThrow(/cannot perform this action/)
+    const failures = (
+      await query<{ n: number }>(
+        "select count(*)::int as n from audit_log where action = 'nin.reveal' and entity_id = $1 and outcome = 'failure'",
+        [app.id],
+      )
+    ).rows[0]
+    expect(failures.n).toBe(1)
+  })
+
+  it('denies guards and audits not-found lookups', async () => {
+    const app = await makeApplication()
+    const stored = await applicationRow(app.id)
+    const guard = await makeGuard(stored.id, 'Kano', 'Nasarawa')
+    await expect(revealApplicantNin(guard, app.id)).rejects.toThrow(/cannot perform this action/)
+
+    await expect(revealApplicantNin(verification, 'YG-APP-NOT-REAL')).rejects.toThrow(/No application matches/)
+    const failures = (
+      await query<{ n: number }>(
+        "select count(*)::int as n from audit_log where action = 'nin.reveal' and entity_id = 'YG-APP-NOT-REAL' and outcome = 'failure'",
+      )
+    ).rows[0]
+    expect(failures.n).toBe(1)
+  })
+
+  it('enforces state scope for state-scoped Verification Officers', async () => {
+    const inserted = await query<Record<string, unknown>>(
+      `insert into users (email, password_hash, name, role, kind, scope_kind, scope_state, scope_lga)
+       values ($1,'test-only','Scoped Verifier','Verification Officer','command','state','Lagos',null) returning *`,
+      [`scoped-verifier-${stamp}-${counter}-${Math.random().toString(36).slice(2, 6)}@test.local`],
+    )
+    createdUsers.push(String(inserted.rows[0].id))
+    const scoped = mapAuthUser(inserted.rows[0])
+
+    const kano = await makeApplication()
+    await expect(revealApplicantNin(scoped, kano.id)).rejects.toThrow(/outside your assigned area/)
+    const failures = (
+      await query<{ n: number }>(
+        "select count(*)::int as n from audit_log where action = 'nin.reveal' and entity_id = $1 and outcome = 'failure'",
+        [kano.id],
+      )
+    ).rows[0]
+    expect(failures.n).toBe(1)
   })
 })

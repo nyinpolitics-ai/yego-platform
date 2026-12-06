@@ -18,7 +18,7 @@ import {
 } from '@/lib/fixtures'
 import { can } from '@/lib/permissions'
 import { STATES } from '@/lib/nigeria'
-import { audit, mapAuthUser, requireCapability, sessionDto } from './auth.server'
+import { audit, mapAuthUser, recordAuditFailure, requireCapability, sessionDto } from './auth.server'
 import { one, query, transaction } from './db.server'
 import {
   groupBy,
@@ -33,7 +33,7 @@ import {
   type IncidentRow,
   type WarningRow,
 } from './dto.server'
-import { AppError, encryptNin, hashPassword, normalizePhone, randomToken, sha256 } from './security.server'
+import { AppError, decryptNin, encryptNin, hashPassword, normalizePhone, randomToken, sha256 } from './security.server'
 import { canAccessLga, canAccessState, scopeClause, zoneStates, type AuthUser } from './scope.server'
 import { WHATSAPP_CHANNEL_URL } from '@/lib/config'
 import {
@@ -314,6 +314,181 @@ export async function getDashboardStats(
     byState: byStateRows,
     byLga: byLgaRows,
   }
+}
+
+/**
+ * Full CSV export of the applicant roster visible to this admin. Same scoping
+ * as the Command Centre bootstrap (state/LGA by role), but without the
+ * on-screen 500-row cap so large rosters export completely. Sensitive fields
+ * (NIN ciphertext/last4, photo, background, experience) are never exported.
+ */
+export async function exportApplicantsCsv(
+  user: AuthUser | null,
+): Promise<{ filename: string; count: number; csv: string }> {
+  if (!user || user.kind !== 'command' || !can(user.role, 'screen:applicants')) {
+    throw new AppError('You do not have permission to export applicant data.', 403)
+  }
+  const scope = scopeParams(user, 'state_of_residence', 'lga')
+  const whereSql = scope.sql !== 'true' ? `where ${scope.sql}` : ''
+  const rows = (
+    await query<Record<string, unknown>>(
+      `select public_id, yego_id, full_name, gender,
+              to_char(date_of_birth, 'YYYY-MM-DD') as date_of_birth,
+              email, phone, whatsapp, state_of_origin, state_of_residence, lga, ward,
+              polling_unit, status, training_progress,
+              to_char(submitted_at at time zone 'utc', 'YYYY-MM-DD HH24:MI') || ' UTC' as submitted_at,
+              to_char(updated_at at time zone 'utc', 'YYYY-MM-DD HH24:MI') || ' UTC' as updated_at
+       from applications ${whereSql}
+       order by submitted_at desc`,
+      scope.params,
+    )
+  ).rows
+
+  const columns: { key: string; header: string }[] = [
+    { key: 'public_id', header: 'Application ID' },
+    { key: 'yego_id', header: 'YEGO ID' },
+    { key: 'full_name', header: 'Full name' },
+    { key: 'gender', header: 'Gender' },
+    { key: 'date_of_birth', header: 'Date of birth' },
+    { key: 'email', header: 'Email' },
+    { key: 'phone', header: 'Phone' },
+    { key: 'whatsapp', header: 'WhatsApp' },
+    { key: 'state_of_origin', header: 'State of origin' },
+    { key: 'state_of_residence', header: 'State of residence' },
+    { key: 'lga', header: 'LGA' },
+    { key: 'ward', header: 'Ward' },
+    { key: 'polling_unit', header: 'Polling unit' },
+    { key: 'status', header: 'Status' },
+    { key: 'training_progress', header: 'Training progress (%)' },
+    { key: 'submitted_at', header: 'Submitted (UTC)' },
+    { key: 'updated_at', header: 'Last updated (UTC)' },
+  ]
+  const header = columns.map((c) => csvCell(c.header)).join(',')
+  const body = rows.map((row) => columns.map((c) => csvCell(row[c.key])).join(','))
+  return {
+    filename: `yego-applicants-${new Date().toISOString().slice(0, 10)}.csv`,
+    count: rows.length,
+    csv: [header, ...body].join('\r\n'),
+  }
+}
+
+/**
+ * Comprehensive applicant screening report (Excel-compatible CSV) covering
+ * every applicant in the admin's scope, unpaginated — exports are the one
+ * legitimate bulk read. Contains the NIN last four digits only: the full NIN
+ * and its ciphertext are never exported. The restricted per-applicant reveal
+ * (revealApplicantNin) is the only path to a full NIN and is always audited.
+ */
+export async function exportScreeningCsv(
+  user: AuthUser | null,
+): Promise<{ filename: string; count: number; csv: string }> {
+  if (!user || user.kind !== 'command' || !can(user.role, 'screen:applicants')) {
+    throw new AppError('You do not have permission to export the screening report.', 403)
+  }
+  const scope = scopeParams(user, 'state_of_residence', 'lga')
+  const whereSql = scope.sql !== 'true' ? `where ${scope.sql}` : ''
+  const rows = (
+    await query<Record<string, unknown>>(
+      `select public_id, yego_id, full_name, gender,
+              to_char(date_of_birth, 'YYYY-MM-DD') as date_of_birth,
+              coalesce(nin_last4, '') as nin_last4,
+              phone, whatsapp, email,
+              state_of_origin, state_of_residence, lga, ward,
+              coalesce(preferred_polling_unit, 'Not provided') as preferred_polling_unit,
+              polling_unit,
+              background,
+              case when experience = '' then 'Not provided' else experience end as experience,
+              status,
+              to_char(submitted_at at time zone 'utc', 'YYYY-MM-DD HH24:MI') || ' UTC' as registration_date,
+              case when email_verified_at is null then 'Pending' else 'Verified' end as email_verification,
+              case when whatsapp_confirmed_at is null then 'Not confirmed' else 'Confirmed' end as whatsapp_confirmation
+       from applications ${whereSql}
+       order by submitted_at desc`,
+      scope.params,
+    )
+  ).rows
+  const columns: { key: string; header: string }[] = [
+    { key: 'public_id', header: 'Application ID' },
+    { key: 'yego_id', header: 'YEGO ID' },
+    { key: 'full_name', header: 'Full name' },
+    { key: 'gender', header: 'Gender' },
+    { key: 'date_of_birth', header: 'Date of birth' },
+    { key: 'nin_last4', header: 'NIN (last 4)' },
+    { key: 'phone', header: 'Phone' },
+    { key: 'whatsapp', header: 'WhatsApp' },
+    { key: 'email', header: 'Email' },
+    { key: 'state_of_origin', header: 'State of origin' },
+    { key: 'state_of_residence', header: 'State of residence' },
+    { key: 'lga', header: 'LGA' },
+    { key: 'ward', header: 'Ward' },
+    { key: 'preferred_polling_unit', header: 'Preferred polling unit' },
+    { key: 'polling_unit', header: 'Assigned polling unit' },
+    { key: 'background', header: 'Background' },
+    { key: 'experience', header: 'Experience' },
+    { key: 'status', header: 'Application status' },
+    { key: 'registration_date', header: 'Registration date (UTC)' },
+    { key: 'email_verification', header: 'Email verification' },
+    { key: 'whatsapp_confirmation', header: 'WhatsApp confirmation' },
+  ]
+  const header = columns.map((c) => csvCell(c.header)).join(',')
+  const body = rows.map((row) => columns.map((c) => csvCell(row[c.key])).join(','))
+  return {
+    filename: `yego-screening-report-${new Date().toISOString().slice(0, 10)}.csv`,
+    count: rows.length,
+    csv: [header, ...body].join('\r\n'),
+  }
+}
+
+/**
+ * Restricted full-NIN reveal for identity verification. Gated by the
+ * 'verify:nin' capability (national admins + Verification Officers only),
+ * scoped like every other application read, and always audited — including
+ * denials. The NIN value itself is never written to logs or audit details;
+ * the audit trail records who revealed it, when and for which applicant.
+ */
+export async function revealApplicantNin(user: AuthUser, applicationId: string): Promise<{ nin: string }> {
+  if (!can(user.role, 'verify:nin')) {
+    await recordAuditFailure(user, 'nin.reveal', 'application', applicationId, { reason: 'forbidden' })
+    throw new AppError('Your role cannot perform this action (verify:nin).', 403)
+  }
+  const row = (
+    await query<{
+      public_id: string
+      nin_ciphertext: string | null
+      nin_last4: string | null
+      state_of_residence: string
+      lga: string
+    }>(
+      `select public_id, nin_ciphertext, nin_last4, state_of_residence, lga
+       from applications where public_id = $1`,
+      [applicationId],
+    )
+  ).rows[0]
+  if (!row) {
+    await recordAuditFailure(user, 'nin.reveal', 'application', applicationId, { reason: 'not_found' })
+    throw new AppError('No application matches that ID.', 404)
+  }
+  if (!canAccessState(user, row.state_of_residence) && !canAccessLga(user, row.state_of_residence, row.lga)) {
+    await recordAuditFailure(user, 'nin.reveal', 'application', row.public_id, { reason: 'out_of_scope' })
+    throw new AppError('That application is outside your assigned area.', 403)
+  }
+  if (!row.nin_ciphertext) {
+    throw new AppError('No NIN is stored for this applicant.', 404)
+  }
+  let nin: string
+  try {
+    nin = decryptNin(row.nin_ciphertext)
+  } catch {
+    // Wrong key or corrupted payload — never leak crypto details.
+    await recordAuditFailure(user, 'nin.reveal', 'application', row.public_id, { reason: 'decrypt_failed' })
+    throw new AppError('The stored NIN could not be decrypted. Please contact the platform administrator.', 500)
+  }
+  if (!/^\d{11}$/.test(nin)) {
+    await recordAuditFailure(user, 'nin.reveal', 'application', row.public_id, { reason: 'decrypt_invalid' })
+    throw new AppError('The stored NIN could not be decrypted. Please contact the platform administrator.', 500)
+  }
+  await audit(user, 'nin.reveal', 'application', row.public_id, { nin_last4: row.nin_last4 ?? null })
+  return { nin }
 }
 
 export async function bootstrap(user: AuthUser | null): Promise<BootstrapData> {

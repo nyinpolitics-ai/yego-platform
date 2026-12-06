@@ -27,6 +27,8 @@ import {
   createCommandUser,
   createEvidenceUpload,
   discardEvidenceUpload,
+  exportApplicantsCsv,
+  exportScreeningCsv,
   exportTrainingRosterCsv,
   getCoverage,
   getDashboardStats,
@@ -46,6 +48,7 @@ import {
   reportIncidentByCommand,
   resendVerificationEmail,
   resolveWarning,
+  revealApplicantNin,
   setApplicationStatus,
   setIncidentStatus,
   setWarningLevel,
@@ -79,6 +82,26 @@ export const runSetupFn = createServerFn({ method: 'POST' })
 export const getBootstrapFn = createServerFn({ method: 'GET' }).handler(async () => {
   return bootstrap(await currentUser())
 })
+
+/** Full applicant roster CSV for command users with screen:applicants. */
+export const exportApplicantsCsvFn = createServerFn({ method: 'GET' }).handler(async () => {
+  return exportApplicantsCsv(await currentUser())
+})
+
+/** Comprehensive screening report CSV (NIN last 4 only, unpaginated). */
+export const exportScreeningCsvFn = createServerFn({ method: 'GET' }).handler(async () => {
+  return exportScreeningCsv(await currentUser())
+})
+
+/** Restricted per-applicant full-NIN reveal; capability-checked and audited. */
+export const revealApplicantNinFn = createServerFn({ method: 'POST' })
+  .validator((input: unknown) => v.parse(v.ninRevealInput, input))
+  .handler(async ({ data }) => {
+    assertSameOrigin()
+    const user = await currentUser()
+    if (!user) throw new Error('Sign in to continue.')
+    return revealApplicantNin(user, data.applicationId)
+  })
 
 export const loginCommandFn = createServerFn({ method: 'POST' })
   .validator((input: unknown) => v.parse(v.loginCommandInput, input))

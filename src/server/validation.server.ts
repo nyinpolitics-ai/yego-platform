@@ -167,6 +167,10 @@ export const applicationStatusInput = z.object({
   note: z.string().trim().max(2000).optional(),
 })
 
+export const ninRevealInput = z.object({
+  applicationId: z.string().trim().min(4).max(40),
+})
+
 export const assignPollingUnitInput = z.object({
   applicationId: z.string().trim().min(4).max(40),
   ward: z.string().trim().min(2).max(160),
