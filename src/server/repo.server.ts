@@ -316,12 +316,6 @@ export async function getDashboardStats(
   }
 }
 
-/** RFC 4180 cell escaping: quote cells containing separators/quotes/newlines. */
-function csvCell(value: unknown): string {
-  const text = value === null || value === undefined ? '' : String(value)
-  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text
-}
-
 /**
  * Full CSV export of the applicant roster visible to this admin. Same scoping
  * as the Command Centre bootstrap (state/LGA by role), but without the

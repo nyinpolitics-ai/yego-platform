@@ -1347,8 +1347,9 @@ describe('applicant CSV export', () => {
     expect(result.filename).toMatch(/^yego-applicants-\d{4}-\d{2}-\d{2}\.csv$/)
     const lines = result.csv.split('\r\n')
     // Exact header: proves the column set and that NIN/photo/background are absent.
+    // (csvCell always quotes, matching the existing training-roster CSV export.)
     expect(lines[0]).toBe(
-      'Application ID,YEGO ID,Full name,Gender,Date of birth,Email,Phone,WhatsApp,State of origin,State of residence,LGA,Ward,Polling unit,Status,Training progress (%),Submitted (UTC),Last updated (UTC)',
+      '"Application ID","YEGO ID","Full name","Gender","Date of birth","Email","Phone","WhatsApp","State of origin","State of residence","LGA","Ward","Polling unit","Status","Training progress (%)","Submitted (UTC)","Last updated (UTC)"',
     )
 
     // Newest applications come first.
