@@ -5,6 +5,7 @@ export type Capability =
   | 'view:incidents'
   | 'report:incidents'
   | 'screen:applicants'
+  | 'verify:nin'
   | 'approve:verification'
   | 'assign:polling-units'
   | 'verify:incidents'
@@ -30,6 +31,7 @@ const ALL: Capability[] = [
   'view:incidents',
   'report:incidents',
   'screen:applicants',
+  'verify:nin',
   'approve:verification',
   'assign:polling-units',
   'verify:incidents',
@@ -70,9 +72,11 @@ const MATRIX: Record<string, Capability[]> = {
   'Super Administrator': ALL,
   'National YEGO Administrator': ALL.filter((c) => c !== 'manage:roles'),
   'Regional Coordinator': ['view:analytics', 'view:incidents', 'report:incidents', 'screen:applicants', 'assign:polling-units', 'view:early-warning', 'raise:early-warning', 'send:state'],
-  'State Coordinator': ALL.filter((c) => c !== 'manage:roles'),
+  // Full NIN reveal is deliberately withheld from State Coordinators: it is
+  // reserved for national admins and Verification Officers only.
+  'State Coordinator': ALL.filter((c) => c !== 'manage:roles' && c !== 'verify:nin'),
   'LGA Coordinator': ['view:analytics', 'view:incidents', 'report:incidents', 'screen:applicants', 'view:early-warning', 'raise:early-warning', 'send:state'],
-  'Verification Officer': ['view:analytics', 'view:incidents', 'screen:applicants', 'approve:verification', 'verify:incidents', 'refer:incidents', 'view:early-warning'],
+  'Verification Officer': ['view:analytics', 'view:incidents', 'screen:applicants', 'verify:nin', 'approve:verification', 'verify:incidents', 'refer:incidents', 'view:early-warning'],
   'Training Officer': ['view:analytics', 'manage:training'],
   'Content Administrator': CONTENT,
 }
@@ -86,6 +90,7 @@ export const CAPABILITY_LABELS: Record<Capability, string> = {
   'view:incidents': 'View incident queue',
   'report:incidents': 'Report an incident',
   'screen:applicants': 'Screen applicants',
+  'verify:nin': 'Reveal full NIN for identity verification',
   'approve:verification': 'Approve verification',
   'assign:polling-units': 'Assign polling units',
   'verify:incidents': 'Verify incidents',

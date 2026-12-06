@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
-import { ArrowRight, Ban, ChevronLeft, ChevronRight, Download, Loader2, Lock, MapPin, MessageCircle, Search } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowRight, Ban, ChevronLeft, ChevronRight, ClipboardList, Download, Eye, Loader2, Lock, MapPin, MessageCircle, Search } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
@@ -36,7 +36,7 @@ import {
 import { APPLICATION_STAGES, type Application } from '@/lib/fixtures'
 import { fmtDate } from '@/lib/format'
 import { can } from '@/lib/permissions'
-import { exportApplicantsCsvFn } from '@/server/functions'
+import { exportApplicantsCsvFn, exportScreeningCsvFn, revealApplicantNinFn } from '@/server/functions'
 import { GeoFilters, StatCard, useActor } from './shared'
 
 const STATUS_OPTIONS = [...APPLICATION_STAGES, 'Not Approved'] as const
@@ -64,6 +64,7 @@ export function ApplicantsView({ lockedState }: { lockedState?: string }) {
   const [open, setOpen] = useState<string | null>(null)
   const [openRow, setOpenRow] = useState<Application | null>(null)
   const [exporting, setExporting] = useState(false)
+  const [screenExporting, setScreenExporting] = useState(false)
   const s = lockedState ?? state
 
   // Server-side search needs a small debounce so typing does not spam the API.
@@ -100,6 +101,25 @@ export function ApplicantsView({ lockedState }: { lockedState?: string }) {
       toast.error(error instanceof Error ? error.message : 'Could not export applicants.')
     } finally {
       setExporting(false)
+    }
+  }
+
+  /** Downloads the comprehensive screening report (NIN last 4, never the full NIN). */
+  async function exportScreening() {
+    setScreenExporting(true)
+    try {
+      const { filename, csv, count } = await exportScreeningCsvFn()
+      const url = URL.createObjectURL(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }))
+      const link = document.createElement('a')
+      link.href = url
+      link.download = filename
+      link.click()
+      URL.revokeObjectURL(url)
+      toast.success(`Screening report ready: ${count} applicant record${count === 1 ? '' : 's'} (${filename})`)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not export the screening report.')
+    } finally {
+      setScreenExporting(false)
     }
   }
 
@@ -176,6 +196,19 @@ export function ApplicantsView({ lockedState }: { lockedState?: string }) {
           <Button type="button" variant="outline" className="h-9" disabled={exporting} onClick={() => void exportCsv()}>
             <Download className="size-4" />
             {exporting ? 'Preparing…' : 'Export CSV'}
+          </Button>
+        )}
+        {can(actor.role, 'screen:applicants') && (
+          <Button
+            type="button"
+            variant="outline"
+            className="h-9"
+            disabled={screenExporting}
+            onClick={() => void exportScreening()}
+            title="Comprehensive screening report (NIN last 4 only — the full NIN is never exported)"
+          >
+            <ClipboardList className="size-4" />
+            {screenExporting ? 'Preparing…' : 'Screening report'}
           </Button>
         )}
       </GeoFilters>
@@ -279,7 +312,7 @@ export function ApplicantsView({ lockedState }: { lockedState?: string }) {
 
       <Sheet open={!!current} onOpenChange={(o) => !o && setOpen(null)}>
         <SheetContent className="w-full overflow-auto sm:max-w-xl">
-          {current && <ApplicantProfile app={current} />}
+          {current && <ApplicantProfile key={current.id} app={current} />}
         </SheetContent>
       </Sheet>
     </div>
@@ -293,11 +326,47 @@ function ApplicantProfile({ app }: { app: Application }) {
   const [pu, setPu] = useState(app.pollingUnit)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
+  const [ninConfirm, setNinConfirm] = useState(false)
+  const [revealedNin, setRevealedNin] = useState<string | null>(null)
+  const [revealing, setRevealing] = useState(false)
+  const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const idx = APPLICATION_STAGES.indexOf(app.status as (typeof APPLICATION_STAGES)[number])
   const next = idx >= 0 && idx < APPLICATION_STAGES.length - 1 ? APPLICATION_STAGES[idx + 1] : undefined
   const nextNeedsApproval = next && APPLICATION_STAGES.indexOf(next) >= APPLICATION_STAGES.indexOf('Approved')
   const canAdvance = next && (nextNeedsApproval ? can(role, 'approve:verification') : can(role, 'screen:applicants'))
   const canAssign = can(role, 'assign:polling-units')
+  const canRevealNin = can(role, 'verify:nin')
+
+  // The revealed NIN is held only in this component's memory and hidden
+  // automatically; it is never persisted anywhere on the client.
+  useEffect(() => {
+    return () => {
+      if (hideTimer.current) clearTimeout(hideTimer.current)
+    }
+  }, [])
+
+  function resetNinReveal() {
+    if (hideTimer.current) clearTimeout(hideTimer.current)
+    hideTimer.current = null
+    setNinConfirm(false)
+    setRevealedNin(null)
+  }
+
+  async function revealNin() {
+    setRevealing(true)
+    try {
+      const { nin } = await revealApplicantNinFn({ data: { applicationId: app.id } })
+      setRevealedNin(nin)
+      setNinConfirm(false)
+      if (hideTimer.current) clearTimeout(hideTimer.current)
+      hideTimer.current = setTimeout(() => setRevealedNin(null), 30_000)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not reveal the NIN.')
+      setNinConfirm(false)
+    } finally {
+      setRevealing(false)
+    }
+  }
 
   return (
     <>
@@ -350,6 +419,48 @@ function ApplicantProfile({ app }: { app: Application }) {
             </div>
           ))}
         </dl>
+
+        {canRevealNin && (
+          <section className="space-y-2 rounded-lg border border-amber-500/50 bg-amber-500/5 p-4">
+            <h3 className="flex items-center gap-2 text-sm font-bold">
+              <Eye className="size-4" /> Restricted NIN verification
+            </h3>
+            {revealedNin ? (
+              <div className="space-y-1.5">
+                <p className="font-mono text-lg tracking-[0.2em]">{revealedNin}</p>
+                <p className="text-xs text-muted-foreground">
+                  This access was logged to the audit trail. The number hides automatically after 30 seconds.
+                </p>
+                <Button size="sm" variant="ghost" onClick={resetNinReveal}>
+                  Hide now
+                </Button>
+              </div>
+            ) : ninConfirm ? (
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">
+                  Confirm: revealing the full NIN is recorded in the audit log with your name, role, time and IP address.
+                </p>
+                <div className="flex gap-2">
+                  <Button size="sm" variant="destructive" disabled={revealing} onClick={() => void revealNin()}>
+                    {revealing ? 'Decrypting…' : 'Confirm reveal'}
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={resetNinReveal}>
+                    Cancel
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <p className="text-xs text-muted-foreground">
+                  Needed when the masked NIN above is not sufficient to verify the applicant's identity.
+                </p>
+                <Button size="sm" variant="outline" onClick={() => setNinConfirm(true)}>
+                  Reveal full NIN
+                </Button>
+              </div>
+            )}
+          </section>
+        )}
 
         <section className="space-y-3 rounded-lg border p-4">
           <h3 className="text-sm font-bold">Screening & verification</h3>
